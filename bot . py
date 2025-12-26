@@ -1,0 +1,103 @@
+from telegram import (
+    Update, InlineKeyboardButton, InlineKeyboardMarkup
+)
+from telegram.ext import (
+    ApplicationBuilder, CommandHandler, MessageHandler,
+    CallbackQueryHandler, ContextTypes, filters
+)
+import subprocess, os, uuid
+
+TOKEN = "8343198078:AAFn0It_QsUUhfgXfMXaMN7iRHkYDoCsNxA"
+
+# ───── start ─────
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    keyboard = [[InlineKeyboardButton("➕ إضافة صورة مصغرة", callback_data="add_thumb")]]
+    await update.message.reply_text(
+        "اضغط الزر وابدأ 👇",
+        reply_markup=InlineKeyboardMarkup(keyboard)
+    )
+
+# ───── button ─────
+async def buttons(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    context.user_data.clear()
+    context.user_data["step"] = "thumb"
+    context.user_data["videos"] = []
+    await query.message.reply_text("📸 ابعت الصورة المصغرة")
+
+# ───── receive photo ─────
+async def photo_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("step") != "thumb":
+        return
+
+    photo = update.message.photo[-1]
+    file = await photo.get_file()
+    thumb = f"thumb_{uuid.uuid4()}.jpg"
+    await file.download_to_drive(thumb)
+
+    context.user_data["thumb"] = thumb
+    context.user_data["step"] = "video"
+    await update.message.reply_text("🎬 ابعت لحد 4 فيديوهات")
+
+# ───── receive video ─────
+async def video_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("step") != "video":
+        return
+
+    videos = context.user_data["videos"]
+    if len(videos) >= 4:
+        await update.message.reply_text("❌ الحد الأقصى 4 فيديوهات")
+        return
+
+    video = update.message.video
+    file = await video.get_file()
+
+    in_vid = f"in_{uuid.uuid4()}.mp4"
+    await file.download_to_drive(in_vid)
+
+    videos.append(in_vid)
+    context.user_data["current"] = in_vid
+    context.user_data["step"] = "name"
+
+    await update.message.reply_text("✏️ اكتب اسم الفيديو")
+
+# ───── receive name ─────
+async def name_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data.get("step") != "name":
+        return
+
+    name = update.message.text
+    in_vid = context.user_data["current"]
+    thumb = context.user_data["thumb"]
+    out_vid = f"{name}.mp4"
+
+    subprocess.run([
+        "ffmpeg",
+        "-i", in_vid,
+        "-i", thumb,
+        "-map", "0",
+        "-map", "1",
+        "-c", "copy",
+        "-disposition:1", "attached_pic",
+        out_vid
+    ])
+
+    await update.message.reply_video(video=open(out_vid, "rb"))
+
+    os.remove(in_vid)
+    os.remove(out_vid)
+
+    context.user_data["step"] = "video"
+    await update.message.reply_text("📤 ابعت فيديو تاني أو انتهى")
+
+# ───── main ─────
+app = ApplicationBuilder().token(TOKEN).build()
+
+app.add_handler(CommandHandler("start", start))
+app.add_handler(CallbackQueryHandler(buttons))
+app.add_handler(MessageHandler(filters.PHOTO, photo_handler))
+app.add_handler(MessageHandler(filters.VIDEO, video_handler))
+app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, name_handler))
+
+app.run_polling()
